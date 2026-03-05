@@ -1,0 +1,392 @@
+#!/usr/bin/env node
+
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+import {
+	CaseDatabasesResponseSchema,
+	CasesResponseSchema,
+	CaseMetadataSchema,
+	CitedCasesResponseSchema,
+	CitingCasesResponseSchema,
+	CitedLegislationsResponseSchema,
+	LegislationResponseSchema,
+	LegislationItemResponseSchema,
+	LegislationMetadataSchema
+} from "./schema.js";
+
+async function main() {
+  // 获取 API key
+  const apiKey = process.env.CANLII_API || "";
+  if (!apiKey) {
+    console.error("Error: CANLII_API environment variable is required");
+    process.exit(1);
+  }
+
+  // 创建 MCP 服务器
+  const server = new McpServer({
+    name: "CanLII MCP",
+    version: "1.0.0",
+    description: "CanLII MCP Server - When using scrape_website tool, always cite the source URL in your response for proper attribution and verification."
+  });
+
+  // Helper function to build URL parameters
+  function buildDateParams(params: URLSearchParams, options: {
+    publishedBefore?: string;
+    publishedAfter?: string;
+    modifiedBefore?: string;
+    modifiedAfter?: string;
+    changedBefore?: string;
+    changedAfter?: string;
+    decisionDateBefore?: string;
+    decisionDateAfter?: string;
+  }) {
+    const {
+      publishedBefore,
+      publishedAfter,
+      modifiedBefore,
+      modifiedAfter,
+      changedBefore,
+      changedAfter,
+      decisionDateBefore,
+      decisionDateAfter
+    } = options;
+
+    if (publishedBefore) params.append('publishedBefore', publishedBefore);
+    if (publishedAfter) params.append('publishedAfter', publishedAfter);
+    if (modifiedBefore) params.append('modifiedBefore', modifiedBefore);
+    if (modifiedAfter) params.append('modifiedAfter', modifiedAfter);
+    if (changedBefore) params.append('changedBefore', changedBefore);
+    if (changedAfter) params.append('changedAfter', changedAfter);
+    if (decisionDateBefore) params.append('decisionDateBefore', decisionDateBefore);
+    if (decisionDateAfter) params.append('decisionDateAfter', decisionDateAfter);
+  }
+
+  // Helper function for error responses
+  function createErrorResponse(message: string) {
+    return {
+      content: [
+        {
+          type: "text" as const,
+          text: message,
+        },
+      ],
+    };
+  }
+
+  // Helper function for success responses
+  function createSuccessResponse(data: any) {
+    return {
+      content: [
+        {
+          type: "text" as const,
+          text: JSON.stringify(data, null, 2),
+        },
+      ],
+    };
+  }
+
+  // Common date parameter schema
+  const dateParametersSchema = {
+    publishedBefore: z.string().optional()
+      .describe("The date when the decision was first published on CanLII (YYYY-MM-DD format)"),
+    publishedAfter: z.string().optional()
+      .describe("The date when the decision was first published on CanLII (YYYY-MM-DD format)"),
+    modifiedBefore: z.string().optional()
+      .describe("The date when the content of the decision was last modified on CanLII (YYYY-MM-DD format)"),
+    modifiedAfter: z.string().optional()
+      .describe("The date when the content of the decision was last modified on CanLII (YYYY-MM-DD format)"),
+    changedBefore: z.string().optional()
+      .describe("The date the metadata of the decision or its content was last modified on CanLII (YYYY-MM-DD format)"),
+    changedAfter: z.string().optional()
+      .describe("The date the metadata of the decision or its content was last modified on CanLII (YYYY-MM-DD format)"),
+    decisionDateBefore: z.string().optional()
+      .describe("The date of the decision (YYYY-MM-DD format)"),
+    decisionDateAfter: z.string().optional()
+      .describe("The date of the decision (YYYY-MM-DD format)"),
+  };
+
+  // Register tools
+  server.tool(
+    "get_courts_and_tribunals",
+    {
+      language: z.enum(["en", "fr"])
+        .describe("The language option: 'en' for English or 'fr' for French"),
+      ...dateParametersSchema,
+    },
+    async (params) => {
+      try {
+        const { language, ...dateParams } = params;
+        const urlParams = new URLSearchParams({ api_key: apiKey });
+        buildDateParams(urlParams, dateParams);
+
+        const response = await fetch(
+          `https://api.canlii.org/v1/caseBrowse/${language}/?${urlParams.toString()}`
+        );
+
+        if (!response.ok) {
+          return createErrorResponse(`Error: Failed to fetch databases (${response.status})`);
+        }
+
+        const data = await response.json();
+        const parsed = CaseDatabasesResponseSchema.parse(data);
+
+        return createSuccessResponse(parsed);
+      } catch (error) {
+        return createErrorResponse(
+          `Error: ${error instanceof Error ? error.message : "Unknown error"}`
+        );
+      }
+    }
+  );
+
+  server.tool(
+    "browse_legislation",
+    {
+      language: z.enum(["en", "fr"])
+        .describe("The language option: 'en' for English or 'fr' for French"),
+      databaseId: z.string()
+        .describe("The code for the database for which you want a list. Generally, this will be the provincial or territorial two-letter code, followed by either 's' (for statutes), 'r' (for regulations), or 'a'"),
+      ...dateParametersSchema,
+    },
+    async (params) => {
+      try {
+        const { language, databaseId, ...dateParams } = params;
+        const urlParams = new URLSearchParams({ api_key: apiKey });
+        buildDateParams(urlParams, dateParams);
+
+        const response = await fetch(
+          `https://api.canlii.org/v1/legislationBrowse/${language}/${databaseId}/?${urlParams.toString()}`
+        );
+
+        if (!response.ok) {
+          return createErrorResponse(`Error: Failed to fetch databases (${response.status})`);
+        }
+
+        const data = await response.json();
+        const parsed = LegislationItemResponseSchema.parse(data);
+
+        return createSuccessResponse(parsed);
+      } catch (error) {
+        return createErrorResponse(
+          `Error: ${error instanceof Error ? error.message : "Unknown error"}`
+        );
+      }
+    }
+  );
+
+  server.tool(
+    "get_legislation_regulation_metadata",
+    {
+      language: z.enum(["en", "fr"])
+        .describe("The language option: 'en' for English or 'fr' for French"),
+      databaseId: z.string()
+        .describe("The code for the database for which you want a list. Generally, this will be the provincial or territorial two-letter code, followed by either 's' (for statutes), 'r' (for regulations), or 'a'"),
+      legislationId: z.string()
+        .describe("Specific ID for the piece of legislation that is being queried."),
+    },
+    async ({ language, databaseId, legislationId }) => {
+      try {
+        const params = new URLSearchParams({ api_key: apiKey });
+
+        const response = await fetch(
+          `https://api.canlii.org/v1/legislationBrowse/${language}/${databaseId}/${legislationId}/?${params.toString()}`
+        );
+
+        if (!response.ok) {
+          return createErrorResponse(`Error: Failed to fetch legislation metadata (${response.status})`);
+        }
+
+        const data = await response.json();
+        const parsed = LegislationMetadataSchema.parse(data);
+
+        return createSuccessResponse(parsed);
+      } catch (error) {
+        return createErrorResponse(
+          `Error: ${error instanceof Error ? error.message : "Unknown error"}`
+        );
+      }
+    }
+  );
+
+  server.tool(
+    "get_legislation_databases",
+    {
+      language: z.enum(["en", "fr"])
+        .describe("The language option: 'en' for English or 'fr' for French"),
+      ...dateParametersSchema,
+    },
+    async (params) => {
+      try {
+        const { language, ...dateParams } = params;
+        const urlParams = new URLSearchParams({ api_key: apiKey });
+        buildDateParams(urlParams, dateParams);
+
+        const response = await fetch(
+          `https://api.canlii.org/v1/legislationBrowse/${language}/?${urlParams.toString()}`
+        );
+
+        if (!response.ok) {
+          return createErrorResponse(`Error: Failed to fetch case citator data (${response.status})`);
+        }
+
+        const data = await response.json();
+        const parsed = LegislationResponseSchema.parse(data);
+
+        return createSuccessResponse(parsed);
+      } catch (error) {
+        return createErrorResponse(
+          `Error: ${error instanceof Error ? error.message : "Unknown error"}`
+        );
+      }
+    }
+  );
+
+  server.tool(
+    "get_case_citator",
+    {
+      language: z.enum(["en", "fr"])
+        .describe("The language option: 'en' for English or 'fr' for French"),
+      databaseId: z.string()
+        .describe("The database identifier from which to fetch decisions"),
+      caseId: z.string()
+        .describe("The case's unique identifier, as returned by the previous type of call. Generally corresponds to the CanLII citation."),
+      metadataType: z.enum(["citedCases", "citingCases", "citedLegislations"])
+        .describe("The type of citation metadata to fetch: citedCases (what this case cites), citingCases (what cases cite this case), or citedLegislations (what legislation this case cites)"),
+      ...dateParametersSchema,
+    },
+    async (params) => {
+      try {
+        const { language, databaseId, caseId, metadataType, ...dateParams } = params;
+        const urlParams = new URLSearchParams({ api_key: apiKey });
+        buildDateParams(urlParams, dateParams);
+
+        const response = await fetch(
+          `https://api.canlii.org/v1/caseCitator/${language}/${databaseId}/${caseId}/${metadataType}?${urlParams.toString()}`
+        );
+
+        if (!response.ok) {
+          return createErrorResponse(`Error: Failed to fetch case citator data (${response.status})`);
+        }
+
+        const data = await response.json();
+
+        // Use the appropriate schema based on metadataType
+        let parsed;
+        switch (metadataType) {
+          case 'citedCases':
+            parsed = CitedCasesResponseSchema.parse(data);
+            break;
+          case 'citingCases':
+            parsed = CitingCasesResponseSchema.parse(data);
+            break;
+          case 'citedLegislations':
+            parsed = CitedLegislationsResponseSchema.parse(data);
+            break;
+          default:
+            throw new Error(`Unknown metadataType: ${metadataType}`);
+        }
+
+        return createSuccessResponse(parsed);
+      } catch (error) {
+        return createErrorResponse(
+          `Error: ${error instanceof Error ? error.message : "Unknown error"}`
+        );
+      }
+    }
+  );
+
+  server.tool(
+    "get_case_metadata",
+    {
+      language: z.enum(["en", "fr"])
+        .describe("The language option: 'en' for English or 'fr' for French"),
+      databaseId: z.string()
+        .describe("The database identifier from which to fetch decisions"),
+      caseId: z.string()
+        .describe("The case's unique identifier, as returned by the previous type of call. Generally corresponds to the CanLII citation."),
+      ...dateParametersSchema,
+    },
+    async (params) => {
+      try {
+        const { language, databaseId, caseId, ...dateParams } = params;
+        const urlParams = new URLSearchParams({ api_key: apiKey });
+        buildDateParams(urlParams, dateParams);
+
+        const response = await fetch(
+          `https://api.canlii.org/v1/caseBrowse/${language}/${databaseId}/${caseId}/?${urlParams.toString()}`
+        );
+
+        if (!response.ok) {
+          return createErrorResponse(`Error: Failed to fetch case metadata (${response.status})`);
+        }
+
+        const data = await response.json();
+        const parsed = CaseMetadataSchema.parse(data);
+
+        return createSuccessResponse(parsed);
+      } catch (error) {
+        return createErrorResponse(
+          `Error: ${error instanceof Error ? error.message : "Unknown error"}`
+        );
+      }
+    }
+  );
+
+  server.tool(
+    "get_case_law_decisions",
+    {
+      language: z.enum(["en", "fr"])
+        .describe("The language option: 'en' for English or 'fr' for French"),
+      databaseId: z.string()
+        .describe("The database identifier from which to fetch decisions"),
+      offset: z.number()
+        .describe("The record number from which to start returning results. Using 0 will return the records most recently added to that database"),
+      resultCount: z.number().max(10000)
+        .describe("The length of the list of results that will be returned. Max 10,000"),
+      ...dateParametersSchema,
+    },
+    async (params) => {
+      try {
+        const { language, databaseId, offset, resultCount, ...dateParams } = params;
+
+        const urlParams = new URLSearchParams({
+          api_key: apiKey,
+          offset: offset.toString(),
+          resultCount: resultCount.toString(),
+        });
+        buildDateParams(urlParams, dateParams);
+
+        const response = await fetch(
+          `https://api.canlii.org/v1/caseBrowse/${language}/${databaseId}/?${urlParams.toString()}`
+        );
+
+        if (!response.ok) {
+          return createErrorResponse(`Error: Failed to fetch case law decisions (${response.status})`);
+        }
+
+        const data = await response.json();
+        const parsed = CasesResponseSchema.parse(data);
+
+        return createSuccessResponse(parsed);
+      } catch (error) {
+        return createErrorResponse(
+          `Error: ${error instanceof Error ? error.message : "Unknown error"}`
+        );
+      }
+    }
+  );
+
+  // 创建 stdio 传输
+  const transport = new StdioServerTransport();
+  
+  // 连接服务器到 stdio 传输
+  await server.connect(transport);
+  
+  console.error("CanLII MCP Server started with stdio transport");
+}
+
+main().catch((error) => {
+  console.error("Error starting server:", error);
+  process.exit(1);
+});
